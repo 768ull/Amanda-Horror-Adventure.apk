@@ -73,6 +73,67 @@ jobs:
                   print("ZIP_ERROR", repr(e))
           PY
 
+
+      - name: Inspect Android installation metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          set -o pipefail
+          "$SDKMANAGER" --install "build-tools;35.0.0"
+          AAPT="$SDK_ROOT/build-tools/35.0.0/aapt"
+          for apk in inputs/*.apk; do
+            echo "\n===== INSTALL METADATA: $(basename "$apk") =====" | tee -a reports/analysis.txt
+            "$AAPT" dump badging "$apk" | grep -E '^(package:|sdkVersion:|targetSdkVersion:|maxSdkVersion:|native-code:|uses-feature:|supports-screens:)' | tee -a reports/analysis.txt || true
+            python3 - "$apk" <<'PY' | tee -a reports/analysis.txt
+          import sys, zipfile
+          p=sys.argv[1]
+          with zipfile.ZipFile(p) as z:
+              names=z.namelist()
+              print("ABI_LIBRARIES:", [n for n in names if n.startswith("lib/") and n.endswith(".so")][:40])
+              print("APK_SPLIT_METADATA:", [n for n in names if n.startswith("META-INF/com/android/")][:20])
+              b=z.read("AndroidManifest.xml")
+          u16=lambda o:int.from_bytes(b[o:o+2],"little")
+          u32=lambda o:int.from_bytes(b[o:o+4],"little")
+          strings=[]; off=8
+          while off+8<=len(b):
+              typ=u16(off); hs=u16(off+2); size=u32(off+4)
+              if typ==1:
+                  count=u32(off+8); flags=u32(off+16); so=u32(off+20)
+                  utf8=bool(flags&0x100); offsets=[u32(off+hs+i*4) for i in range(count)]
+                  def len8(x):
+                      a=b[x]
+                      return (((a&127)<<8)|b[x+1],2) if a&128 else (a,1)
+                  def len16(x):
+                      a=u16(x)
+                      return (((a&32767)<<16)|u16(x+2),4) if a&32768 else (a,2)
+                  for rel in offsets:
+                      x=off+so+rel
+                      if utf8:
+                          _,n=len8(x); x+=n; ln,n=len8(x); x+=n
+                          strings.append(b[x:x+ln].decode("utf-8","replace"))
+                      else:
+                          ln,n=len16(x); x+=n
+                          strings.append(b[x:x+ln*2].decode("utf-16le","replace"))
+              elif typ==0x102:
+                  name_i=u32(off+20)
+                  tag=strings[name_i] if name_i<len(strings) else "?"
+                  if tag in ("manifest","uses-sdk"):
+                      start=off+16+u16(off+24); astr=u16(off+26); count=u16(off+28); vals={}
+                      for i in range(count):
+                          x=start+i*astr; ni=u32(x+4); ri=u32(x+8); vt=b[x+15]; vd=u32(x+16)
+                          name=strings[ni] if ni<len(strings) else str(ni)
+                          raw=strings[ri] if ri!=0xffffffff and ri<len(strings) else None
+                          value=raw if raw is not None else (vd if vt in (16,17) else bool(vd) if vt==18 else vd)
+                          vals[name]=value
+                      print(tag.upper()+":",vals)
+              off+=size
+          PY
+          done
+
       - name: Inspect embedded Unity AudioClip assets
         shell: bash
         run: |
