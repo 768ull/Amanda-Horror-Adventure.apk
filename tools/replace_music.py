@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replace Amanda's primary Unity soundtrack using the game's external resource stream."""
+"""Replace one referenced Unity soundtrack in the standalone Amanda APK."""
 from __future__ import annotations
 
 import argparse
@@ -7,28 +7,45 @@ import hashlib
 import json
 import tempfile
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import UnityPy
 from mutagen.oggvorbis import OggVorbis
 
-TARGET_CLIP = "Muzika"
 UNITY_DATA_PATH = "assets/bin/Data/data.unity3d"
-UNITY_RESOURCE_PATH = "assets/bin/Data/sharedassets0.resource"
+EXPECTED_PACKAGE = "com.rkgame.amandahorror"
 
 
 def fail(message: str) -> None:
     raise SystemExit(f"ERROR: {message}")
 
 
-def get_target(environment):
-    matches = []
-    for obj in environment.objects:
-        if obj.type.name == "AudioClip" and obj.peek_name() == TARGET_CLIP:
-            matches.append(obj)
+def get_target(environment, path_id: int):
+    matches = [
+        obj for obj in environment.objects
+        if obj.type.name == "AudioClip" and int(obj.path_id) == path_id
+    ]
     if len(matches) != 1:
-        fail(f"Expected exactly one AudioClip named {TARGET_CLIP!r}; found {len(matches)}.")
+        fail(f"Expected exactly one AudioClip with path ID {path_id}; found {len(matches)}.")
     return matches[0]
+
+
+def clip_path_id(audio_source) -> int | None:
+    for key in ("m_audioClip", "m_AudioClip", "clip"):
+        ref = getattr(audio_source, key, None)
+        if ref is not None:
+            value = getattr(ref, "path_id", None)
+            if value:
+                return int(value)
+    return None
+
+
+def is_signature_file(name: str) -> bool:
+    path = PurePosixPath(name)
+    if path.parts and path.parts[0].upper() == "META-INF":
+        upper = path.name.upper()
+        return upper == "MANIFEST.MF" or upper.endswith((".SF", ".RSA", ".DSA", ".EC"))
+    return False
 
 
 def main() -> None:
@@ -36,6 +53,7 @@ def main() -> None:
     parser.add_argument("--apk", required=True, type=Path)
     parser.add_argument("--audio", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--target-path-id", required=True, type=int)
     args = parser.parse_args()
 
     if not args.apk.is_file() or not args.audio.is_file():
@@ -54,16 +72,10 @@ def main() -> None:
         bad = source.testzip()
         if bad:
             fail(f"Original APK ZIP integrity error at {bad}")
-        try:
-            unity_original = source.read(UNITY_DATA_PATH)
-            resource_original = source.read(UNITY_RESOURCE_PATH)
-        except KeyError as exc:
-            fail(f"Missing Unity data/resource file inside APK: {exc}")
-
-    # Append the replacement OGG. Existing offsets remain valid; the new stream
-    # starts at the previous end of sharedassets0.resource.
-    new_offset = len(resource_original)
-    resource_updated = resource_original + ogg
+        names = set(source.namelist())
+        if "AndroidManifest.xml" not in names or UNITY_DATA_PATH not in names:
+            fail("Input is not the expected Unity Android APK.")
+        unity_original = source.read(UNITY_DATA_PATH)
 
     with tempfile.TemporaryDirectory(prefix="amanda-unity-patch-") as temp:
         temp_file = Path(temp) / "data.unity3d"
@@ -73,8 +85,20 @@ def main() -> None:
         if bundle is None or not hasattr(bundle, "save"):
             fail("UnityPy could not load data.unity3d as an editable Unity bundle.")
 
-        obj = get_target(environment)
+        obj = get_target(environment, args.target_path_id)
         clip = obj.parse_as_object()
+        resource_source = str(clip.m_Resource.m_Source or "")
+        if not resource_source or Path(resource_source).name != resource_source:
+            fail(f"Unexpected external resource filename: {resource_source!r}")
+        resource_path = f"assets/bin/Data/{resource_source}"
+
+        with zipfile.ZipFile(args.apk, "r") as source:
+            if resource_path not in source.namelist():
+                fail(f"AudioClip refers to missing resource file: {resource_path}")
+            resource_original = source.read(resource_path)
+
+        new_offset = len(resource_original)
+        resource_updated = resource_original + ogg
         old = {
             "name": clip.m_Name,
             "path_id": obj.path_id,
@@ -82,13 +106,13 @@ def main() -> None:
             "channels": int(clip.m_Channels),
             "frequency": int(clip.m_Frequency),
             "compression_format": int(clip.m_CompressionFormat),
-            "old_resource_source": clip.m_Resource.m_Source,
+            "old_resource_source": resource_source,
             "old_resource_offset": int(clip.m_Resource.m_Offset),
             "old_resource_size": int(clip.m_Resource.m_Size),
         }
 
         clip.m_AudioData = b""
-        clip.m_Resource.m_Source = "sharedassets0.resource"
+        clip.m_Resource.m_Source = resource_source
         clip.m_Resource.m_Offset = new_offset
         clip.m_Resource.m_Size = len(ogg)
         clip.m_Length = duration
@@ -101,19 +125,17 @@ def main() -> None:
         if not isinstance(unity_updated, (bytes, bytearray)) or len(unity_updated) < 1024:
             fail("UnityPy returned invalid serialized bundle data.")
 
-        # Re-open the edited bundle to verify that the stream reference was
-        # actually persisted before writing a new APK.
         check_env = UnityPy.load(bytes(unity_updated))
-        check_obj = get_target(check_env)
+        check_obj = get_target(check_env, args.target_path_id)
         check = check_obj.parse_as_object()
         if bytes(check.m_AudioData or b"") != b"":
             fail("Validation failed: target clip unexpectedly contains inline audio.")
-        if check.m_Resource.m_Source != "sharedassets0.resource":
-            fail(f"Validation failed: unexpected external resource source {check.m_Resource.m_Source!r}.")
+        if check.m_Resource.m_Source != resource_source:
+            fail("Validation failed: external resource source changed unexpectedly.")
         if int(check.m_Resource.m_Offset) != new_offset:
-            fail(f"Validation failed: resource offset is {check.m_Resource.m_Offset}, expected {new_offset}.")
+            fail("Validation failed: external resource offset was not persisted.")
         if int(check.m_Resource.m_Size) != len(ogg):
-            fail(f"Validation failed: resource size is {check.m_Resource.m_Size}, expected {len(ogg)}.")
+            fail("Validation failed: external resource size was not persisted.")
         if abs(float(check.m_Length) - duration) > 0.05:
             fail("Validation failed: clip duration was not updated.")
         if resource_updated[new_offset:new_offset + len(ogg)] != ogg:
@@ -122,9 +144,11 @@ def main() -> None:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(args.apk, "r") as source, zipfile.ZipFile(args.output, "w") as target:
             for entry in source.infolist():
+                if is_signature_file(entry.filename):
+                    continue
                 if entry.filename == UNITY_DATA_PATH:
                     data = bytes(unity_updated)
-                elif entry.filename == UNITY_RESOURCE_PATH:
+                elif entry.filename == resource_path:
                     data = resource_updated
                 else:
                     data = source.read(entry.filename)
@@ -135,17 +159,23 @@ def main() -> None:
         if bad:
             fail(f"Rebuilt APK ZIP integrity error at {bad}")
         verify_unity = UnityPy.load(result.read(UNITY_DATA_PATH))
-        verify_clip = get_target(verify_unity).parse_as_object()
-        verify_resource = result.read(UNITY_RESOURCE_PATH)
-        if verify_resource[int(verify_clip.m_Resource.m_Offset):int(verify_clip.m_Resource.m_Offset) + int(verify_clip.m_Resource.m_Size)] != ogg:
-            fail("Final APK validation failed: soundtrack stream differs from the replacement OGG.")
+        verify_clip = get_target(verify_unity, args.target_path_id).parse_as_object()
+        verify_resource = result.read(resource_path)
+        start = int(verify_clip.m_Resource.m_Offset)
+        size = int(verify_clip.m_Resource.m_Size)
+        if verify_resource[start:start + size] != ogg:
+            fail("Final APK validation failed: soundtrack stream differs from replacement OGG.")
+        if any(is_signature_file(n) for n in result.namelist()):
+            fail("Old APK signing metadata remains in the rebuilt archive.")
 
     report = {
         "input_apk": args.apk.name,
         "output_apk": args.output.name,
-        "modified_clip": TARGET_CLIP,
+        "expected_package": EXPECTED_PACKAGE,
+        "modified_clip": clip.m_Name,
+        "modified_clip_path_id": args.target_path_id,
         "modified_unity_file": UNITY_DATA_PATH,
-        "modified_resource_file": UNITY_RESOURCE_PATH,
+        "modified_resource_file": resource_path,
         "replacement_audio": args.audio.name,
         "replacement_audio_sha256": hashlib.sha256(ogg).hexdigest(),
         "replacement_audio_bytes": len(ogg),
@@ -154,7 +184,7 @@ def main() -> None:
         "replacement_channels": channels,
         "clip_before": old,
         "clip_after": {
-            "resource_source": "sharedassets0.resource",
+            "resource_source": resource_source,
             "resource_offset": new_offset,
             "resource_size": len(ogg),
             "length_seconds": round(duration, 3),
