@@ -27,19 +27,24 @@ jobs:
           ref: 55505d231b1390e824d1cc0c8f4fa35fd4677105
           path: sai-source
 
-      - name: Set up Java 11
+      - name: Set up Java 17 for the Android SDK tools
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "11"
+          java-version: "17"
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
       - name: Install Android 29 SDK
         run: |
-          yes | sdkmanager --licenses
           sdkmanager "platforms;android-29" "build-tools;29.0.3"
+
+      - name: Set up Java 11 for the legacy SAI Gradle build
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "11"
 
       - name: Apply DISPLAY_NAME fallback
         run: |
