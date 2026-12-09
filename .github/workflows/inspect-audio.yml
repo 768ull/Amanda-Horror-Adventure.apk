@@ -312,6 +312,89 @@ jobs:
                   print("UNITY_INVENTORY_ERROR:", apk_name, repr(exc))
           PY
 
+
+      - name: Map tape objects, TV controllers, scene lists, and persistent audio candidates
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' | tee -a reports/analysis.txt
+          import json, re
+          from pathlib import Path
+          import UnityPy
+
+          for apk_name in ["ATA.apk", "base.apk"]:
+              root = Path("unity_extract") / Path(apk_name).stem
+              env = UnityPy.load(str(root))
+              objects = {int(o.path_id): o for o in env.objects}
+              print(f"\\n===== TAPE OBJECT MAP: {apk_name} =====")
+              for obj in env.objects:
+                  if obj.type.name != "BuildSettings":
+                      continue
+                  try:
+                      data = obj.read()
+                      print("BUILD_SETTINGS:", json.dumps({
+                          "path_id": obj.path_id,
+                          "scenes": [str(x) for x in getattr(data, "scenes", [])],
+                          "all": str(data)[:3000]
+                      }, ensure_ascii=False))
+                  except Exception as exc:
+                      print("BUILD_SETTINGS_READ_ERROR:", repr(exc))
+              def ptr_id(v):
+                  return getattr(v, "path_id", None) if v is not None else None
+              def go_name(path_id):
+                  target = objects.get(int(path_id)) if path_id else None
+                  if target is None or target.type.name != "GameObject":
+                      return None
+                  try:
+                      return target.read().m_Name
+                  except Exception:
+                      return target.peek_name()
+              for obj in env.objects:
+                  if obj.type.name == "GameObject":
+                      try:
+                          go = obj.read()
+                          name = str(getattr(go, "m_Name", ""))
+                          if not re.search(r"(Cassette|Episode[1-9]|Level[1-9]|TV|VideoPlayer)", name, re.I):
+                              continue
+                          comp_list=[]
+                          for item in getattr(go, "m_Component", []):
+                              comp= getattr(item, "component", None)
+                              cid=ptr_id(comp)
+                              linked=objects.get(int(cid)) if cid else None
+                              comp_list.append({
+                                  "path_id": cid,
+                                  "type": linked.type.name if linked else None,
+                                  "name": linked.peek_name() if linked else None,
+                              })
+                          transform=None
+                          for c in comp_list:
+                              linked=objects.get(int(c["path_id"])) if c["path_id"] else None
+                              if linked and linked.type.name=="Transform":
+                                  tr=linked.read()
+                                  parent=ptr_id(getattr(tr,"m_Father",None))
+                                  transform={"parent_path_id":parent,"parent_name":go_name(parent)}
+                                  break
+                          print("TAPE_GAMEOBJECT:", json.dumps({
+                              "path_id":obj.path_id,"name":name,"active":getattr(go,"m_IsActive",None),
+                              "components":comp_list,"transform":transform
+                          },ensure_ascii=False))
+                      except Exception as exc:
+                          print("GAMEOBJECT_READ_ERROR:",obj.path_id,repr(exc))
+                  elif obj.type.name=="AudioSource":
+                      try:
+                          src=obj.read()
+                          gid=ptr_id(getattr(src,"m_GameObject",None))
+                          clip=ptr_id(getattr(src,"m_audioClip",None))
+                          clip_obj=objects.get(int(clip)) if clip else None
+                          print("AUDIO_SOURCE_OWNER:",json.dumps({
+                              "source_path_id":obj.path_id,"gameobject_id":gid,"gameobject":go_name(gid),
+                              "clip_path_id":clip,"clip_name":clip_obj.peek_name() if clip_obj else None,
+                              "fields":{k:str(v)[:300] for k,v in vars(src).items() if "loop" in k.lower() or "play" in k.lower() or "clip" in k.lower() or "gameobject" in k.lower()}
+                          },ensure_ascii=False))
+                      except Exception as exc:
+                          print("AUDIO_SOURCE_DETAIL_ERROR:",obj.path_id,repr(exc))
+          PY
+
       - name: Inspect replacement audio
         shell: bash
         run: |
