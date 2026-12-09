@@ -113,6 +113,16 @@ jobs:
           PY
           sha256sum output/Amanda-Horror-Adventure-ARM64.apk
           ls -lh output/Amanda-Horror-Adventure-ARM64.apk
+          cat > output/INSTRUCOES-INSTALACAO.txt <<'EOF'
+          AMANDA HORROR ADVENTURE — INSTALAÇÃO ANDROID
+          
+          Este é um APK independente ARM64. Não é um pacote dividido e não precisa do SAI.
+          Para instalar, abra o APK pelo aplicativo Arquivos/gerenciador de arquivos do Android
+          e conclua pelo Instalador de pacotes do Android.
+          
+          Se o telefone tentar abrir o arquivo pelo SAI, não use a notificação do download.
+          Abra Downloads pelo gerenciador de arquivos e escolha o Instalador de pacotes do Android.
+          EOF
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
@@ -122,6 +132,7 @@ jobs:
             output/Amanda-Horror-Adventure-ARM64.apk
             output/Amanda-Horror-Adventure-ARM64.report.json
             output/install-metadata.txt
+            output/INSTRUCOES-INSTALACAO.txt
           if-no-files-found: error
           retention-days: 30
 
@@ -134,5 +145,6 @@ jobs:
           TAG="modificada-1.1-audio005-${GITHUB_RUN_NUMBER}"
           gh release create "$TAG" \
             "output/Amanda-Horror-Adventure-ARM64.apk" \
+            "output/INSTRUCOES-INSTALACAO.txt" \
             --title "Amanda Horror Adventure 1.1 — Modificada (Android ARM64)" \
-            --notes "Versão modificada da versão 1.1 do Amanda Horror Adventure.\n\n- Pacote: com.rkgame.amandahorror\n- Arquitetura: ARM64 (arm64-v8a)\n- Android mínimo: 6.0 (API 23)\n- Música de fundo substituída pelo arquivo audio-005.ogg.\n- Os APKs originais continuam na publicação original; esta publicação contém somente o APK modificado.\n\nAssinatura Debug para testes. Para substituir uma instalação assinada pelo desenvolvedor original, é necessário desinstalar a instalação anterior primeiro; faça backup do progresso antes."
+            --notes "Versão modificada da versão 1.1 do Amanda Horror Adventure.\n\n- Pacote: com.rkgame.amandahorror\n- Arquitetura: ARM64 (arm64-v8a)\n- Android mínimo: 6.0 (API 23)\n- Música de fundo substituída pelo arquivo audio-005.ogg.\n- APK independente; instalação direta pelo Instalador de pacotes do Android. Não precisa do SAI.\n- Instruções de instalação incluídas como asset da publicação.\n- Os APKs originais continuam na publicação original; esta publicação contém somente o APK modificado.\n\nAssinatura Debug para testes. Para substituir uma instalação assinada pelo desenvolvedor original, é necessário desinstalar a instalação anterior primeiro; faça backup do progresso antes."
