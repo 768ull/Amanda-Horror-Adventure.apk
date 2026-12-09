@@ -1,26 +1,37 @@
-# Amanda Horror Adventure
+# Amanda Horror Adventure / ATA — versão modificada
 
-## Estado da versão modificada
+## APK ARM64 com cinco fitas e áudio contínuo
 
-**A publicação modificada-1.1-audio005-10 é uma compilação parcial e não atende ao conjunto completo de mudanças solicitadas.**
+**Versão modificada 1.0.1 — compilação automatizada concluída e validada.**
 
-Ela foi montada a partir de base.apk e contém apenas a substituição de uma faixa de áudio no cenário principal. Ela ainda não inclui:
-- as fitas 4 e 5 e os níveis associados que aparecem no APK ATA;
-- a música tocando desde a tela inicial;
-- a transição da mesma faixa para a televisão sem reiniciar ou duplicar o áudio.
+- [Baixar o APK único ARM64](https://github.com/768ull/Amanda-Horror-Adventure.apk/releases/download/ata-5fitas-audio005-3/Amanda-ATA-5-Fitas-Audio-ARM64.apk)
+- [Abrir a publicação e as instruções](https://github.com/768ull/Amanda-Horror-Adventure.apk/releases/tag/ata-5fitas-audio005-3)
 
-Não use essa publicação como versão final.
+### Alterações incluídas
 
-## Arquivos de origem disponíveis
+- Base ATA com as cinco fitas e níveis 1 a 5.
+- Áudio novo audio-005.ogg aplicado ao AudioClip Muzika.
+- A fonte de áudio existente foi ligada ao clipe novo, configurada para iniciar com a cena do jogo e repetir em loop.
+- Uma única fonte de música foi validada no arquivo Unity, evitando criar uma segunda fonte para a TV.
+- Bibliotecas nativas ARM64 incorporadas no mesmo APK; não é necessário instalar arquivos split nem usar o SAI.
 
-- base.apk: pacote com.rkgame.amandahorror, construído com Unity 2021.3.3f1.
-- ATA.apk: pacote separado com.ingamedev.alisaadventure, construído com Unity 6000.3.10f1. O inventário mostra cinco fitas e níveis 1 a 5, enquanto a base contém três fitas e níveis 1 a 3.
-- audio-005.ogg: áudio novo enviado para substituição da trilha.
+### Instalação
 
-Os dois APKs são jogos/pacotes diferentes e usam versões principais diferentes do Unity. O repositório contém APKs e o arquivo de áudio, mas não contém o projeto Unity editável (Assets, ProjectSettings, Packages) necessário para integrar corretamente novas cenas, lógica de fitas e áudio persistente.
+1. Baixe Amanda-ATA-5-Fitas-Audio-ARM64.apk.
+2. Abra o aplicativo Arquivos do Android e entre em Downloads.
+3. Toque no APK e conclua a instalação pelo Instalador de pacotes do Android.
 
-## Publicações
+O pacote é com.ingamedev.alisaadventure, versão 1.0.1, ARM64. Foi assinado com chave de teste. Para substituir uma instalação com assinatura diferente, o Android pode exigir desinstalar a versão anterior; faça backup do progresso antes.
 
-- [Abrir a compilação parcial atual](https://github.com/768ull/Amanda-Horror-Adventure.apk/releases/tag/modificada-1.1-audio005-10)
-- [Ver todas as versões modificadas](https://github.com/768ull/Amanda-Horror-Adventure.apk/releases)
-- [Ver os arquivos originais](https://github.com/768ull/Amanda-Horror-Adventure.apk/releases/tag/Amanda)
+### Verificações de compilação
+
+- Presença das cinco fitas e cinco níveis confirmada nos assets Unity.
+- Áudio Muzika ligado ao AudioSource existente; play-on-awake e loop ativos; uma única fonte de reprodução.
+- Assinatura APK v2/v3 válida.
+- APK alinhado e íntegro, manifesto sem dependência de split e bibliotecas ARM64 presentes.
+
+A compilação e as verificações estruturais passaram. A execução real em telefone ainda precisa de teste no dispositivo.
+
+## Arquivos originais
+
+- [Ver os arquivos originais enviados](https://github.com/768ull/Amanda-Horror-Adventure.apk/releases/tag/Amanda)
