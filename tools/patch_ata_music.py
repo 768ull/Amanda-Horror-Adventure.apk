@@ -148,9 +148,13 @@ def main() -> None:
             audio_ref = getattr(music_source, "m_AudioClip", None)
         if audio_ref is None or not hasattr(audio_ref, "path_id"):
             fail("The music AudioSource does not expose a writable AudioClip reference.")
-        audio_ref.path_id = int(clip_obj.path_id)
-        if hasattr(audio_ref, "file_id"):
-            audio_ref.file_id = 0
+        # UnityPy exposes PPtr.path_id as a read-only property.
+        # Its serialized pointer fields are m_PathID and m_FileID.
+        if not hasattr(audio_ref, "m_PathID"):
+            fail(f"Unsupported UnityPy PPtr layout: {type(audio_ref).__name__}; fields={dir(audio_ref)}")
+        audio_ref.m_PathID = int(clip_obj.path_id)
+        if hasattr(audio_ref, "m_FileID"):
+            audio_ref.m_FileID = 0
 
         old = {
             "clip_name": str(getattr(clip, "m_Name", "")),
