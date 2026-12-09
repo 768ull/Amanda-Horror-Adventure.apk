@@ -1,0 +1,74 @@
+name: Inspect ATA complete Android package
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/inspect-ata-xapk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Download complete ARM64 XAPK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p package
+          curl -fL --retry 4 --retry-all-errors --retry-delay 3 \
+            -A "Mozilla/5.0" \
+            "https://d.apkpure.net/b/XAPK/com.ingamedev.alisaadventure?version=latest" \
+            -o package/Alisa-The-Adventurer-Mobile.xapk
+          test -s package/Alisa-The-Adventurer-Mobile.xapk
+          file package/Alisa-The-Adventurer-Mobile.xapk
+          sha256sum package/Alisa-The-Adventurer-Mobile.xapk
+          unzip -l package/Alisa-The-Adventurer-Mobile.xapk | tee package/archive-list.txt
+          unzip -q package/Alisa-The-Adventurer-Mobile.xapk -d package/extracted
+          find package/extracted -maxdepth 3 -type f -printf '%p %s bytes\n' | sort | tee package/files.txt
+
+      - name: Inspect APK packages, native libraries and signatures
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          set -o pipefail
+          "$SDKMANAGER" --install "build-tools;35.0.0"
+          AAPT="$SDK_ROOT/build-tools/35.0.0/aapt"
+          APKSIGNER="$SDK_ROOT/build-tools/35.0.0/apksigner"
+          while IFS= read -r -d '' apk; do
+            name="$(basename "$apk")"
+            {
+              echo "===== $name ====="
+              stat -c '%s bytes' "$apk"
+              sha256sum "$apk"
+              "$AAPT" dump badging "$apk" | grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:)' || true
+              "$APKSIGNER" verify --print-certs "$apk" 2>&1 | grep -E 'Signer #1 certificate SHA-256 digest|Verifies' || true
+              echo "NATIVE LIBRARIES:"
+              unzip -l "$apk" 'lib/*' | tail -n +4 | head -40
+              echo
+            } | tee -a package/apk-report.txt
+            cp "$apk" "package/$(basename "$apk")"
+          done < <(find package/extracted -type f -name '*.apk' -print0 | sort -z)
+          test -s package/apk-report.txt
+          cat package/apk-report.txt
+
+      - name: Upload complete package and split inventory
+        uses: actions/upload-artifact@v4
+        with:
+          name: ATA-ARM64-XAPK-inspection
+          path: |
+            package/Alisa-The-Adventurer-Mobile.xapk
+            package/*.apk
+            package/apk-report.txt
+            package/archive-list.txt
+            package/files.txt
+          if-no-files-found: error
+          retention-days: 7
