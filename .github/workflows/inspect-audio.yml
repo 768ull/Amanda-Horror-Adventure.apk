@@ -1,0 +1,90 @@
+name: Inspect Amanda APK audio assets
+
+on:
+  push:
+    branches:
+      - main
+      - debug/audio-swap
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download release APK variants and replacement audio
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p inputs reports
+          curl -fL --retry 3 --retry-delay 2 "https://github.com/768ull/Amanda-Horror-Adventure.apk/releases/download/Amanda/ATA.apk" -o inputs/ATA.apk
+          curl -fL --retry 3 --retry-delay 2 "https://github.com/768ull/Amanda-Horror-Adventure.apk/releases/download/Amanda/base.apk" -o inputs/base.apk
+          curl -fL --retry 3 --retry-delay 2 "https://github.com/768ull/Amanda-Horror-Adventure.apk/releases/download/Amanda/ATA_GRAFICOS_4xAA_base-split.apk" -o inputs/ATA_GRAFICOS_4xAA_base-split.apk
+          curl -fL --retry 3 --retry-delay 2 "https://raw.githubusercontent.com/768ull/Amanda-Horror-Adventure.apk/main/audio-005.ogg" -o inputs/audio-005.ogg
+          echo "### Downloaded files" | tee reports/analysis.txt
+          sha256sum inputs/* | tee -a reports/analysis.txt
+          ls -lh inputs | tee -a reports/analysis.txt
+
+      - name: Inspect APK contents and identify game engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' | tee -a reports/analysis.txt
+          import re, zipfile
+          from pathlib import Path
+          root = Path("inputs")
+          for apk in sorted(root.glob("*.apk")):
+              print(f"\\n===== {apk.name} =====")
+              try:
+                  with zipfile.ZipFile(apk) as z:
+                      names = z.namelist()
+                      total = sum(x.file_size for x in z.infolist())
+                      print(f"entries={len(names)} uncompressed_bytes={total}")
+                      markers = [
+                          ("Unity", lambda n: n.startswith("assets/bin/Data/") or n.endswith("globalgamemanagers")),
+                          ("Godot", lambda n: n.endswith(".pck") or "libgodot" in n.lower()),
+                          ("Unreal", lambda n: n.endswith(".pak") or n.endswith(".ucas") or n.endswith(".utoc")),
+                          ("Ren'Py", lambda n: "renpy" in n.lower() or n.endswith(".rpyc")),
+                          ("Flutter", lambda n: n.startswith("assets/flutter_assets/")),
+                      ]
+                      for label, pred in markers:
+                          found = [n for n in names if pred(n)]
+                          if found:
+                              print(f"ENGINE_MARKER {label}: {found[:8]}")
+                      print("ROOT:", [n for n in names if "/" not in n][:35])
+                      candidates = []
+                      for info in z.infolist():
+                          n = info.filename
+                          low = n.lower()
+                          ext = Path(n).suffix.lower()
+                          if ext in {".ogg",".mp3",".wav",".m4a",".aac",".flac",".opus",".bank",".fsb",".wem",".bnk",".pck",".pak",".bundle",".assets",".resource"} or re.search(r"(music|soundtrack|background.?music|bgm|audio)", low):
+                              candidates.append((n, info.file_size))
+                      print(f"AUDIO_AND_PACKED_CANDIDATES={len(candidates)}")
+                      for n, size in candidates[:160]:
+                          print(f"  {size:>12}  {n}")
+                      if len(candidates) > 160:
+                          print(f"  ... {len(candidates)-160} more omitted")
+              except Exception as e:
+                  print("ZIP_ERROR", repr(e))
+          PY
+
+      - name: Inspect replacement audio
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          ffprobe -v error -show_entries format=duration,format_name:stream=codec_name,sample_rate,channels -of default=noprint_wrappers=1 inputs/audio-005.ogg | tee -a reports/analysis.txt
+
+      - name: Upload inspection report
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-audio-inspection
+          path: reports/analysis.txt
+          if-no-files-found: error
+          retention-days: 14
