@@ -230,6 +230,88 @@ jobs:
                   print("AUDIOSOURCE_READ_ERROR", obj.path_id, repr(exc))
           PY
 
+
+      - name: Compare tape, episode, scene, and video assets across APK variants
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' | tee -a reports/analysis.txt
+          import collections, json, re, zipfile
+          from pathlib import Path
+          import UnityPy
+
+          keywords = re.compile(r"(tape|cassette|episode|cartoon|tv|video|show|chapter|level|vhs|amanda|ata|scene|program)", re.I)
+          for apk_name in ["ATA.apk", "ATA_GRAFICOS_4xAA_base-split.apk", "base.apk"]:
+              apk = Path("inputs") / apk_name
+              root = Path("unity_extract") / apk.stem
+              print(f"\\n===== CONTENT INVENTORY: {apk_name} =====")
+              with zipfile.ZipFile(apk) as z:
+                  names = z.namelist()
+                  print("APK_ENTRY_COUNT:", len(names))
+                  print("POSSIBLE_TAPE_VIDEO_FILES:", json.dumps([
+                      {"path": n, "bytes": i.file_size}
+                      for n, i in ((i.filename, i) for i in z.infolist())
+                      if keywords.search(n) and not n.endswith("/")
+                  ][:250], ensure_ascii=False))
+                  print("UNITY_DATA_FILES:", json.dumps([
+                      {"path": i.filename, "bytes": i.file_size}
+                      for i in z.infolist()
+                      if i.filename.startswith("assets/bin/Data/") and not i.is_dir()
+                  ], ensure_ascii=False))
+              try:
+                  env = UnityPy.load(str(root))
+                  counts = collections.Counter()
+                  named = []
+                  for obj in env.objects:
+                      typ = obj.type.name
+                      counts[typ] += 1
+                      try:
+                          name = obj.peek_name() or ""
+                      except Exception:
+                          name = ""
+                      if name and keywords.search(name):
+                          named.append({"type": typ, "path_id": obj.path_id, "name": name})
+                      if typ in ("VideoClip", "MovieTexture", "AssetBundle"):
+                          try:
+                              data = obj.read()
+                              details = {"type": typ, "path_id": obj.path_id, "name": getattr(data, "m_Name", name)}
+                              for key in ("m_OriginalPath", "m_ProxyWidth", "m_ProxyHeight", "m_Width", "m_Height", "m_CompleteImageSize", "m_IsLooping"):
+                                  value = getattr(data, key, None)
+                                  if value is not None:
+                                      details[key] = str(value)[:300]
+                              print("VIDEO_OR_BUNDLE_OBJECT:", json.dumps(details, ensure_ascii=False))
+                          except Exception as exc:
+                              print("SPECIAL_OBJECT_READ_ERROR:", typ, obj.path_id, repr(exc))
+                  print("UNITY_OBJECT_TYPE_COUNTS:", json.dumps(dict(counts.most_common()), ensure_ascii=False))
+                  print("KEYWORD_MATCHED_UNITY_OBJECTS:", json.dumps(named[:500], ensure_ascii=False))
+                  print("KEYWORD_MATCH_COUNT:", len(named))
+                  for obj in env.objects:
+                      if obj.type.name != "AudioSource":
+                          continue
+                      try:
+                          src = obj.read()
+                          ref = getattr(src, "m_audioClip", None)
+                          clip_id = getattr(ref, "path_id", None) if ref else None
+                          clip_name = ""
+                          if clip_id:
+                              for candidate in env.objects:
+                                  if candidate.path_id == clip_id and candidate.type.name == "AudioClip":
+                                      clip_name = candidate.peek_name() or ""
+                                      break
+                          print("AUDIO_SOURCE_LINK:", json.dumps({
+                              "source_path_id": obj.path_id,
+                              "clip_path_id": clip_id,
+                              "clip_name": clip_name,
+                              "play_on_awake": getattr(src, "m_PlayOnAwake", None),
+                              "loop": getattr(src, "m_Loop", None),
+                              "volume": getattr(src, "m_Volume", None)
+                          }, ensure_ascii=False))
+                      except Exception as exc:
+                          print("AUDIOSOURCE_READ_ERROR:", obj.path_id, repr(exc))
+              except Exception as exc:
+                  print("UNITY_INVENTORY_ERROR:", apk_name, repr(exc))
+          PY
+
       - name: Inspect replacement audio
         shell: bash
         run: |
