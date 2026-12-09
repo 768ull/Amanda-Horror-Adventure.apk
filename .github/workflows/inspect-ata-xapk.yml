@@ -13,25 +13,30 @@ permissions:
 jobs:
   inspect:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
-      - name: Download complete ARM64 XAPK
+      - name: Download the full APK set and repository originals
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p package
-          curl -fL --retry 4 --retry-all-errors --retry-delay 3 \
-            -A "Mozilla/5.0" \
+          mkdir -p package/repo-originals package/xapk-set
+          curl -fL --retry 4 --retry-all-errors --retry-delay 3 -A "Mozilla/5.0" \
             "https://d.apkpure.net/b/XAPK/com.ingamedev.alisaadventure?version=latest" \
             -o package/Alisa-The-Adventurer-Mobile.xapk
-          test -s package/Alisa-The-Adventurer-Mobile.xapk
-          file package/Alisa-The-Adventurer-Mobile.xapk
-          sha256sum package/Alisa-The-Adventurer-Mobile.xapk
-          unzip -l package/Alisa-The-Adventurer-Mobile.xapk | tee package/archive-list.txt
-          unzip -q package/Alisa-The-Adventurer-Mobile.xapk -d package/extracted
-          find package/extracted -maxdepth 3 -type f -printf '%p %s bytes\n' | sort | tee package/files.txt
+          unzip -q package/Alisa-The-Adventurer-Mobile.xapk -d package/xapk-set
+          curl -fL --retry 3 --retry-delay 2 \
+            "https://github.com/768ull/Amanda-Horror-Adventure.apk/releases/download/Amanda/ATA.apk" \
+            -o package/repo-originals/ATA.apk
+          curl -fL --retry 3 --retry-delay 2 \
+            "https://github.com/768ull/Amanda-Horror-Adventure.apk/releases/download/Amanda/ATA_GRAFICOS_4xAA_base-split.apk" \
+            -o package/repo-originals/ATA_GRAFICOS_4xAA_base-split.apk
+          curl -fL --retry 3 --retry-delay 2 \
+            "https://github.com/768ull/Amanda-Horror-Adventure.apk/releases/download/Amanda/audio-005.ogg" \
+            -o package/audio-005.ogg
+          sha256sum package/Alisa-The-Adventurer-Mobile.xapk package/repo-originals/* package/audio-005.ogg | tee package/SHA256SUMS.txt
+          find package -type f -printf '%p %s bytes\n' | sort | tee package/files.txt
 
-      - name: Inspect APK packages, native libraries and signatures
+      - name: Compare package identity, signatures and native libraries
         shell: bash
         run: |
           set -euo pipefail
@@ -43,32 +48,76 @@ jobs:
           "$SDKMANAGER" --install "build-tools;35.0.0"
           AAPT="$SDK_ROOT/build-tools/35.0.0/aapt"
           APKSIGNER="$SDK_ROOT/build-tools/35.0.0/apksigner"
-          while IFS= read -r -d '' apk; do
-            name="$(basename "$apk")"
+          find package -type f -name '*.apk' -print0 | sort -z | while IFS= read -r -d '' apk; do
             {
-              echo "===== $name ====="
+              echo "===== $apk ====="
               stat -c '%s bytes' "$apk"
               sha256sum "$apk"
               "$AAPT" dump badging "$apk" | grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:)' || true
               "$APKSIGNER" verify --print-certs "$apk" 2>&1 | grep -E 'Signer #1 certificate SHA-256 digest|Verifies' || true
               echo "NATIVE LIBRARIES:"
-              unzip -l "$apk" 'lib/*' | tail -n +4 | head -40
+              unzip -l "$apk" 'lib/*' > "package/$(basename "$apk").native-list.txt" || true
+              cat "package/$(basename "$apk").native-list.txt"
               echo
             } | tee -a package/apk-report.txt
             cp "$apk" "package/$(basename "$apk")"
-          done < <(find package/extracted -type f -name '*.apk' -print0 | sort -z)
+          done
           test -s package/apk-report.txt
-          cat package/apk-report.txt
 
-      - name: Upload complete package and split inventory
+      - name: Verify ATA Unity assets and tape objects
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check --quiet UnityPy mutagen
+          python - <<'PY' | tee package/unity-report.txt
+          import json, zipfile
+          from pathlib import Path
+          import UnityPy
+          apks = [
+              Path("package/repo-originals/ATA.apk"),
+              Path("package/repo-originals/ATA_GRAFICOS_4xAA_base-split.apk"),
+              Path("package/xapk-set/com.ingamedev.alisaadventure.apk"),
+          ]
+          for apk in apks:
+              print("\n===== UNITY", apk.name, "=====")
+              with zipfile.ZipFile(apk) as z:
+                  data_path = "assets/bin/Data/data.unity3d"
+                  if data_path not in z.namelist():
+                      print("UNITY DATA NOT FOUND")
+                      continue
+                  p = Path("package") / (apk.stem + ".data.unity3d")
+                  p.write_bytes(z.read(data_path))
+              env = UnityPy.load(str(p))
+              counts = {}
+              named = []
+              for obj in env.objects:
+                  counts[obj.type.name] = counts.get(obj.type.name, 0) + 1
+                  if obj.type.name in ("GameObject", "AudioClip"):
+                      try:
+                          d = obj.parse_as_object()
+                          name = getattr(d, "m_Name", "")
+                          if name in {"Cassette1", "Cassette2", "Cassette3", "Cassette4", "Cassette5", "Level1", "Level2", "Level3", "Level4", "Level5", "Muzika"}:
+                              named.append({"type":obj.type.name,"path_id":int(obj.path_id),"name":name})
+                      except Exception:
+                          pass
+              print("BUILD_VERSION:", next((str(o.parse_as_object().m_Version) for o in env.objects if o.type.name=="BuildSettings"), "unknown"))
+              print("COUNTS:", json.dumps(counts, ensure_ascii=False))
+              print("TAPE_AND_MUSIC_OBJECTS:", json.dumps(named, ensure_ascii=False))
+          PY
+
+      - name: Upload source APKs, ABI split and comparison reports
         uses: actions/upload-artifact@v4
         with:
-          name: ATA-ARM64-XAPK-inspection
+          name: ATA-source-and-ARM64-split-inspection
           path: |
             package/Alisa-The-Adventurer-Mobile.xapk
-            package/*.apk
-            package/apk-report.txt
-            package/archive-list.txt
+            package/repo-originals/*.apk
+            package/xapk-set/*.apk
+            package/audio-005.ogg
+            package/SHA256SUMS.txt
             package/files.txt
+            package/apk-report.txt
+            package/*.native-list.txt
+            package/unity-report.txt
           if-no-files-found: error
           retention-days: 7
