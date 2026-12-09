@@ -19,7 +19,7 @@ from pathlib import Path
 import UnityPy
 from mutagen.oggvorbis import OggVorbis
 
-TARGET_CLIPS = {"Muzika", "mus_School_01"}
+TARGET_CLIPS = {"Muzika"}
 UNITY_DATA_PATH = "assets/bin/Data/data.unity3d"
 
 
