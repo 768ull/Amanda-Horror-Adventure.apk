@@ -121,6 +121,33 @@ def main() -> None:
         clip.m_CompressionFormat = 1  # Unity AudioCompressionFormat.Vorbis
         obj.patch(clip)
 
+        # Reuse the single soundtrack AudioSource already present in the Game
+        # scene. Do not create a second player: keep one continuous track across
+        # cassette selection and TV playback.
+        music_sources = []
+        for candidate in environment.objects:
+            if candidate.type.name != "AudioSource":
+                continue
+            source = candidate.parse_as_object()
+            if clip_path_id(source) == args.target_path_id:
+                music_sources.append((candidate, source))
+        if len(music_sources) != 1:
+            fail(
+                "Expected exactly one AudioSource for the soundtrack clip "
+                f"{args.target_path_id}; found {len(music_sources)}."
+            )
+        music_source_obj, music_source = music_sources[0]
+        music_source_before = {
+            "loop": bool(getattr(music_source, "Loop", False)),
+            "play_on_awake": bool(getattr(music_source, "m_PlayOnAwake", False)),
+            "game_object_path_id": getattr(
+                getattr(music_source, "m_GameObject", None), "path_id", None
+            ),
+        }
+        music_source.Loop = True
+        music_source.m_PlayOnAwake = True
+        music_source_obj.patch(music_source)
+
         unity_updated = bundle.save(packer="original")
         if not isinstance(unity_updated, (bytes, bytearray)) or len(unity_updated) < 1024:
             fail("UnityPy returned invalid serialized bundle data.")
@@ -138,6 +165,21 @@ def main() -> None:
             fail("Validation failed: external resource size was not persisted.")
         if abs(float(check.m_Length) - duration) > 0.05:
             fail("Validation failed: clip duration was not updated.")
+
+        check_sources = []
+        for candidate in check_env.objects:
+            if candidate.type.name != "AudioSource":
+                continue
+            source = candidate.parse_as_object()
+            if clip_path_id(source) == args.target_path_id:
+                check_sources.append(source)
+        if len(check_sources) != 1:
+            fail("Validation failed: soundtrack must have exactly one AudioSource.")
+        if not bool(getattr(check_sources[0], "Loop", False)):
+            fail("Validation failed: soundtrack AudioSource is not set to loop.")
+        if not bool(getattr(check_sources[0], "m_PlayOnAwake", False)):
+            fail("Validation failed: soundtrack AudioSource is not set to Play On Awake.")
+
         if resource_updated[new_offset:new_offset + len(ogg)] != ogg:
             fail("Validation failed: appended resource bytes do not match source OGG.")
 
@@ -183,6 +225,15 @@ def main() -> None:
         "replacement_sample_rate": sample_rate,
         "replacement_channels": channels,
         "clip_before": old,
+        "music_source_before": music_source_before,
+        "music_source_after": {
+            "loop": bool(getattr(check_sources[0], "Loop", False)),
+            "play_on_awake": bool(getattr(check_sources[0], "m_PlayOnAwake", False)),
+            "game_object_path_id": getattr(
+                getattr(check_sources[0], "m_GameObject", None), "path_id", None
+            ),
+            "count_for_replaced_clip": len(check_sources),
+        },
         "clip_after": {
             "resource_source": resource_source,
             "resource_offset": new_offset,
