@@ -73,6 +73,56 @@ jobs:
                   print("ZIP_ERROR", repr(e))
           PY
 
+      - name: Inspect embedded Unity AudioClip assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --disable-pip-version-check --quiet UnityPy
+          python3 - <<'PY' | tee -a reports/analysis.txt
+          import json, zipfile
+          from pathlib import Path
+          import UnityPy
+
+          for apk_name in ["ATA.apk", "ATA_GRAFICOS_4xAA_base-split.apk", "base.apk"]:
+              apk = Path("inputs") / apk_name
+              target = Path("unity_extract") / apk.stem
+              target.mkdir(parents=True, exist_ok=True)
+              with zipfile.ZipFile(apk) as z:
+                  selected = [i for i in z.infolist() if i.filename.startswith("assets/bin/Data/")]
+                  print(f"\\nUNITY_EXTRACT {apk_name}: {len(selected)} files")
+                  for info in selected:
+                      if info.is_dir():
+                          continue
+                      dest = target / Path(info.filename).relative_to("assets/bin/Data")
+                      dest.parent.mkdir(parents=True, exist_ok=True)
+                      with z.open(info) as src, open(dest, "wb") as dst:
+                          dst.write(src.read())
+              try:
+                  env = UnityPy.load(str(target))
+                  clips = [obj for obj in env.objects if obj.type.name == "AudioClip"]
+                  print(f"UNITY_AUDIOCLIPS {apk_name}: {len(clips)}")
+                  for obj in clips:
+                      try:
+                          clip = obj.read()
+                          res = getattr(clip, "m_Resource", None)
+                          print(json.dumps({
+                              "name": getattr(clip, "m_Name", ""),
+                              "path_id": obj.path_id,
+                              "length_seconds": round(float(getattr(clip, "m_Length", 0) or 0), 3),
+                              "channels": getattr(clip, "m_Channels", None),
+                              "frequency": getattr(clip, "m_Frequency", None),
+                              "compression_format": str(getattr(clip, "m_CompressionFormat", "")),
+                              "embedded_bytes": len(getattr(clip, "m_AudioData", b"") or b""),
+                              "resource_source": getattr(res, "m_Source", None) if res else None,
+                              "resource_offset": getattr(res, "m_Offset", None) if res else None,
+                              "resource_size": getattr(res, "m_Size", None) if res else None
+                          }, ensure_ascii=False))
+                      except Exception as e:
+                          print("AUDIOCLIP_READ_ERROR", obj.path_id, repr(e))
+              except Exception as e:
+                  print("UNITYPY_LOAD_ERROR", apk_name, repr(e))
+          PY
+
       - name: Inspect replacement audio
         shell: bash
         run: |
