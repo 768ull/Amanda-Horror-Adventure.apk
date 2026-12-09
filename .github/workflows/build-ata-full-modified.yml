@@ -25,9 +25,168 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Install build dependencies
+
+      - name: Install tools
         run: |
           python -m pip install --upgrade pip
           python -m pip install UnityPy mutagen
-      - name: Prepare folders
-        run: mkdir -p inputs output tools
+          mkdir -p inputs output tools
+
+      - name: Install Android build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          set -o pipefail
+          "$SDKMANAGER" --install "build-tools;35.0.0"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+
+      - name: Download ATA and its matching ARM64 split
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --retry-delay 2 "https://github.com/768ull/Amanda-Horror-Adventure.apk/releases/download/Amanda/ATA.apk" -o inputs/ATA.apk
+          curl -fL --retry 4 --retry-all-errors --retry-delay 3 -A "Mozilla/5.0" "https://d.apkpure.net/b/XAPK/com.ingamedev.alisaadventure?version=latest" -o inputs/ATA.xapk
+          unzip -q inputs/ATA.xapk -d inputs/xapk
+          curl -fL --retry 3 --retry-delay 2 "https://raw.githubusercontent.com/768ull/Amanda-Horror-Adventure.apk/main/audio-005.ogg" -o inputs/audio-005.ogg
+          test -s inputs/xapk/config.arm64_v8a.apk
+          sha256sum inputs/ATA.apk inputs/xapk/config.arm64_v8a.apk inputs/audio-005.ogg
+
+      - name: Verify matching ATA signatures
+        shell: bash
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          "$BT/aapt" dump badging inputs/ATA.apk | tee output/base-meta.txt
+          "$BT/aapt" dump badging inputs/xapk/config.arm64_v8a.apk | tee output/arm64-meta.txt
+          grep -F "package: name='com.ingamedev.alisaadventure' versionCode='1' versionName='1.0'" output/base-meta.txt
+          grep -F "package: name='com.ingamedev.alisaadventure'" output/arm64-meta.txt
+          grep -F "native-code: 'arm64-v8a'" output/arm64-meta.txt
+          "$BT/apksigner" verify --print-certs inputs/ATA.apk > output/base-cert.txt
+          "$BT/apksigner" verify --print-certs inputs/xapk/config.arm64_v8a.apk > output/split-cert.txt
+          BASE="$(awk -F': ' '/Signer #1 certificate SHA-256 digest:/{print $2; exit}' output/base-cert.txt)"
+          SPLIT="$(awk -F': ' '/Signer #1 certificate SHA-256 digest:/{print $2; exit}' output/split-cert.txt)"
+          test -n "$BASE" && test "$BASE" = "$SPLIT"
+          echo "Base/split certificate match: $BASE" | tee output/identity-check.txt
+
+      - name: Patch ATA soundtrack on its single existing music source
+        run: |
+          python tools/patch_ata_music.py --apk inputs/ATA.apk --audio inputs/audio-005.ogg --output output/ATA-audio-patched.apk
+          test -s output/ATA-audio-patched.report.json
+
+      - name: Download Apktool
+        run: |
+          curl -fL --retry 3 --retry-delay 2 "https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar" -o tools/apktool.jar
+          java -jar tools/apktool.jar --version
+
+      - name: Decode manifest and remove split-only requirement
+        shell: bash
+        run: |
+          set -euo pipefail
+          java -Xmx5g -jar tools/apktool.jar d -f -s -o work/ata output/ATA-audio-patched.apk
+          python - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          p=Path("work/ata/AndroidManifest.xml")
+          tree=ET.parse(p)
+          root=tree.getroot()
+          a="{http://schemas.android.com/apk/res/android}"
+          for key in ("requiredSplitTypes","splitTypes","isSplitRequired"):
+              root.attrib.pop(a+key,None)
+          root.set(a+"extractNativeLibs","true")
+          root.set(a+"versionCode","2")
+          root.set(a+"versionName","1.0.1")
+          for child in list(root):
+              if child.tag.rsplit("}",1)[-1]=="uses-split":
+                  root.remove(child)
+          tree.write(p,encoding="utf-8",xml_declaration=True)
+          print("Manifest configured for one standalone APK.")
+          PY
+          java -Xmx5g -jar tools/apktool.jar b work/ata -o output/ATA-rebuilt.apk
+
+      - name: Merge ARM64 Unity libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import zipfile
+          base="output/ATA-rebuilt.apk"
+          split="inputs/xapk/config.arm64_v8a.apk"
+          dest="output/ATA-5-tapes-audio-ARM64-unsigned.apk"
+          with zipfile.ZipFile(split) as s:
+              libs=[n for n in s.namelist() if n.startswith("lib/arm64-v8a/") and n.endswith(".so")]
+              required={"lib/arm64-v8a/libunity.so","lib/arm64-v8a/libil2cpp.so"}
+              assert required.issubset(set(libs)), "Required Unity ARM64 libraries missing"
+              with zipfile.ZipFile(base) as b, zipfile.ZipFile(dest,"w",allowZip64=True) as out:
+                  assert b.testzip() is None
+                  for i in b.infolist():
+                      out.writestr(i,b.read(i.filename))
+                  for name in libs:
+                      out.writestr(name,s.read(name),compress_type=zipfile.ZIP_DEFLATED)
+          with zipfile.ZipFile(dest) as z:
+              assert z.testzip() is None
+              names=set(z.namelist())
+              assert required.issubset(names)
+          print("Merged",len(libs),"ARM64 native libraries.")
+          PY
+
+      - name: Sign and validate one-file APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          "$BT/zipalign" -P 16 -f 4 output/ATA-5-tapes-audio-ARM64-unsigned.apk output/ATA-5-tapes-audio-ARM64-aligned.apk
+          keytool -genkeypair -keystore output/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          "$BT/apksigner" sign --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --ks output/debug.keystore --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out output/Amanda-ATA-5-Fitas-Audio-ARM64.apk output/ATA-5-tapes-audio-ARM64-aligned.apk
+          "$BT/apksigner" verify --verbose --print-certs output/Amanda-ATA-5-Fitas-Audio-ARM64.apk | tee output/signature-verification.txt
+          "$BT/aapt" dump badging output/Amanda-ATA-5-Fitas-Audio-ARM64.apk | tee output/final-meta.txt
+          grep -F "package: name='com.ingamedev.alisaadventure' versionCode='2' versionName='1.0.1'" output/final-meta.txt
+          grep -F "native-code: 'arm64-v8a'" output/final-meta.txt
+          "$BT/aapt" dump xmltree output/Amanda-ATA-5-Fitas-Audio-ARM64.apk AndroidManifest.xml > output/final-manifest.txt
+          ! grep -E 'requiredSplitTypes|splitTypes|uses-split' output/final-manifest.txt
+          python - <<'PY'
+          import zipfile
+          p="output/Amanda-ATA-5-Fitas-Audio-ARM64.apk"
+          required={"AndroidManifest.xml","assets/bin/Data/data.unity3d","lib/arm64-v8a/libunity.so","lib/arm64-v8a/libil2cpp.so"}
+          with zipfile.ZipFile(p) as z:
+              names=set(z.namelist())
+              assert required.issubset(names), sorted(required-names)
+              assert z.testzip() is None
+          print("Single APK, ARM64 runtime and Unity data: PASS")
+          PY
+          "$BT/zipalign" -c -P 16 -v 4 output/Amanda-ATA-5-Fitas-Audio-ARM64.apk
+          sha256sum output/Amanda-ATA-5-Fitas-Audio-ARM64.apk | tee output/FINAL-SHA256.txt
+          ls -lh output/Amanda-ATA-5-Fitas-Audio-ARM64.apk
+
+      - name: Write installation instructions
+        run: |
+          cat > output/INSTRUCOES.txt <<'EOF'
+          APK unico ARM64: nao precisa instalar splits nem usar SAI.
+          Instale abrindo o APK pelo app Arquivos > Downloads > Instalador de pacotes do Android.
+          Inclui ATA com cinco fitas e audio-005.ogg ligado a uma unica fonte de musica em loop.
+          Assinatura debug para teste. Uma versao assinada por outra chave precisa ser desinstalada antes.
+          EOF
+
+      - name: Upload APK and validation report
+        uses: actions/upload-artifact@v4
+        with:
+          name: Amanda-ATA-5-Fitas-Audio-ARM64
+          path: |
+            output/Amanda-ATA-5-Fitas-Audio-ARM64.apk
+            output/ATA-audio-patched.report.json
+            output/INSTRUCOES.txt
+            output/FINAL-SHA256.txt
+            output/final-meta.txt
+            output/signature-verification.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish game APK release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="ata-5fitas-audio005-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" "output/Amanda-ATA-5-Fitas-Audio-ARM64.apk" "output/INSTRUCOES.txt" "output/FINAL-SHA256.txt" --title "Amanda / ATA — 5 fitas e áudio contínuo ARM64" --notes "APK único ARM64 para instalação direta no Android. Inclui as cinco fitas do ATA e o áudio novo configurado em uma única fonte em loop. Assinatura de teste."
