@@ -77,9 +77,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg
-          ffprobe -v error -show_entries format=duration,format_name:stream=codec_name,sample_rate,channels -of default=noprint_wrappers=1 inputs/audio-005.ogg | tee -a reports/analysis.txt
+          if command -v ffprobe >/dev/null 2>&1; then
+            ffprobe -v error -show_entries format=duration,format_name:stream=codec_name,sample_rate,channels -of default=noprint_wrappers=1 inputs/audio-005.ogg | tee -a reports/analysis.txt
+          else
+            file inputs/audio-005.ogg | tee -a reports/analysis.txt
+            echo "ffprobe not installed on runner; codec details skipped." | tee -a reports/analysis.txt
+          fi
 
       - name: Upload inspection report
         uses: actions/upload-artifact@v4
