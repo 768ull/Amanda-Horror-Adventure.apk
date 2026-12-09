@@ -184,6 +184,52 @@ jobs:
                   print("UNITYPY_LOAD_ERROR", apk_name, repr(e))
           PY
 
+
+      - name: Trace which game AudioSources use long audio tracks
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' | tee -a reports/analysis.txt
+          import json, zipfile
+          from pathlib import Path
+          import UnityPy
+
+          apk = Path("inputs/base.apk")
+          extract = Path("unity_extract/base")
+          env = UnityPy.load(str(extract))
+          clips = {}
+          for obj in env.objects:
+              if obj.type.name == "AudioClip":
+                  clip = obj.read()
+                  clips[obj.path_id] = {
+                      "name": getattr(clip, "m_Name", ""),
+                      "duration": round(float(getattr(clip, "m_Length", 0) or 0), 3),
+                  }
+          print("\\nAUDIO_SOURCE_REFERENCES base.apk:")
+          for obj in env.objects:
+              if obj.type.name != "AudioSource":
+                  continue
+              try:
+                  src = obj.read()
+                  ref = None
+                  for key in ("m_audioClip", "m_AudioClip", "clip"):
+                      ref = getattr(src, key, None)
+                      if ref is not None:
+                          break
+                  clip_id = getattr(ref, "path_id", None) if ref is not None else None
+                  if clip_id in clips or clip_id:
+                      print(json.dumps({
+                          "audio_source_path_id": obj.path_id,
+                          "clip_path_id": clip_id,
+                          "clip": clips.get(clip_id),
+                          "volume": getattr(src, "m_Volume", None),
+                          "loop": getattr(src, "m_Loop", None),
+                          "play_on_awake": getattr(src, "m_PlayOnAwake", None),
+                      }, ensure_ascii=False))
+              except Exception as exc:
+                  print("AUDIOSOURCE_READ_ERROR", obj.path_id, repr(exc))
+          PY
+
       - name: Inspect replacement audio
         shell: bash
         run: |
