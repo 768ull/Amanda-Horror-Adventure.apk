@@ -1,4 +1,4 @@
-name: Build Amanda Horror Adventure Debug APK
+name: Build Amanda Horror Adventure ARM64 Debug APK
 
 on:
   push:
@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-debug:
@@ -31,23 +31,25 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install UnityPy mutagen
 
-      - name: Download the current release APK
+      - name: Download the correct standalone Amanda APK
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p inputs output
           curl -fL --retry 3 --retry-delay 2 \
-            "https://github.com/768ull/Amanda-Horror-Adventure.apk/releases/download/Amanda/ATA.apk" \
-            -o inputs/ATA.apk
+            "https://github.com/768ull/Amanda-Horror-Adventure.apk/releases/download/Amanda/base.apk" \
+            -o inputs/base.apk
           test -s audio-005.ogg
-          sha256sum inputs/ATA.apk audio-005.ogg
+          sha256sum inputs/base.apk audio-005.ogg
+          ls -lh inputs/base.apk audio-005.ogg
 
-      - name: Replace the Unity music clips
+      - name: Replace the background music in the standalone game
         run: |
           python tools/replace_music.py \
-            --apk inputs/ATA.apk \
+            --apk inputs/base.apk \
             --audio audio-005.ogg \
-            --output output/Amanda-Horror-Adventure-Debug-unsigned.apk
+            --target-path-id 646 \
+            --output output/Amanda-Horror-Adventure-ARM64-unsigned.apk
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -68,14 +70,14 @@ jobs:
           "$SDKMANAGER" --install "build-tools;35.0.0"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
 
-      - name: Align and sign APK with a Debug key
+      - name: Align, sign, and verify the ARM64 APK
         shell: bash
         run: |
           set -euo pipefail
           BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
           "$BUILD_TOOLS/zipalign" -f -p 4 \
-            output/Amanda-Horror-Adventure-Debug-unsigned.apk \
-            output/Amanda-Horror-Adventure-Debug-aligned.apk
+            output/Amanda-Horror-Adventure-ARM64-unsigned.apk \
+            output/Amanda-Horror-Adventure-ARM64-aligned.apk
           keytool -genkeypair -v \
             -keystore output/debug.keystore \
             -storepass android -keypass android \
@@ -83,22 +85,54 @@ jobs:
             -keyalg RSA -keysize 2048 -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
           "$BUILD_TOOLS/apksigner" sign \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
             --ks output/debug.keystore \
             --ks-key-alias androiddebugkey \
             --ks-pass pass:android \
             --key-pass pass:android \
-            --out output/Amanda-Horror-Adventure-Debug.apk \
-            output/Amanda-Horror-Adventure-Debug-aligned.apk
-          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs output/Amanda-Horror-Adventure-Debug.apk
-          sha256sum output/Amanda-Horror-Adventure-Debug.apk
-          ls -lh output/Amanda-Horror-Adventure-Debug.apk
+            --out output/Amanda-Horror-Adventure-ARM64.apk \
+            output/Amanda-Horror-Adventure-ARM64-aligned.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs output/Amanda-Horror-Adventure-ARM64.apk
+          "$BUILD_TOOLS/aapt" dump badging output/Amanda-Horror-Adventure-ARM64.apk | tee output/install-metadata.txt
+          grep -F "package: name='com.rkgame.amandahorror'" output/install-metadata.txt
+          grep -F "sdkVersion:'23'" output/install-metadata.txt
+          grep -F "native-code: 'arm64-v8a'" output/install-metadata.txt
+          python - <<'PY'
+          import zipfile
+          p="output/Amanda-Horror-Adventure-ARM64.apk"
+          with zipfile.ZipFile(p) as z:
+              names=z.namelist()
+              assert "lib/arm64-v8a/libunity.so" in names, "Missing ARM64 Unity runtime"
+              assert "lib/arm64-v8a/libil2cpp.so" in names, "Missing ARM64 IL2CPP runtime"
+              assert "assets/bin/Data/sharedassets1.resource" in names
+              assert "assets/bin/Data/data.unity3d" in names
+              assert z.testzip() is None, "APK ZIP integrity check failed"
+          print("Standalone package, ARM64 libraries, Unity assets and ZIP integrity: PASS")
+          PY
+          sha256sum output/Amanda-Horror-Adventure-ARM64.apk
+          ls -lh output/Amanda-Horror-Adventure-ARM64.apk
 
-      - name: Upload Debug APK
+      - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Amanda-Horror-Adventure-Debug-APK
+          name: Amanda-Horror-Adventure-ARM64-Modificada-APK
           path: |
-            output/Amanda-Horror-Adventure-Debug.apk
-            output/Amanda-Horror-Adventure-Debug.report.json
+            output/Amanda-Horror-Adventure-ARM64.apk
+            output/Amanda-Horror-Adventure-ARM64.report.json
+            output/install-metadata.txt
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish modified APK in a separate GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="modificada-1.1-audio005-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" \
+            "output/Amanda-Horror-Adventure-ARM64.apk" \
+            --title "Amanda Horror Adventure 1.1 — Modificada (Android ARM64)" \
+            --notes "Versão modificada da versão 1.1 do Amanda Horror Adventure.\n\n- Pacote: com.rkgame.amandahorror\n- Arquitetura: ARM64 (arm64-v8a)\n- Android mínimo: 6.0 (API 23)\n- Música de fundo substituída pelo arquivo audio-005.ogg.\n- Os APKs originais continuam na publicação original; esta publicação contém somente o APK modificado.\n\nAssinatura Debug para testes. Para substituir uma instalação assinada pelo desenvolvedor original, é necessário desinstalar a instalação anterior primeiro; faça backup do progresso antes."
