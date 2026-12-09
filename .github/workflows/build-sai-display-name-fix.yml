@@ -48,14 +48,16 @@ jobs:
           distribution: temurin
           java-version: "11"
 
-      - name: Apply DISPLAY_NAME fallback
+      - name: Patch SAI file-name fallback and legacy Maven repositories
         run: |
           python3 patch-repo/tools/fix_sai_display_name.py \
             sai-source/app/src/main/java/com/aefyr/sai/model/filedescriptor/ContentUriFileDescriptor.java
+          python3 patch-repo/tools/patch_sai_repositories.py sai-source/build.gradle
           grep -q 'OpenableColumns.DISPLAY_NAME' \
             sai-source/app/src/main/java/com/aefyr/sai/model/filedescriptor/ContentUriFileDescriptor.java
           grep -q 'download-' \
             sai-source/app/src/main/java/com/aefyr/sai/model/filedescriptor/ContentUriFileDescriptor.java
+          grep -q 'maven.aliyun.com/repository/jcenter' sai-source/build.gradle
 
       - name: Build patched SAI F-Droid flavor
         working-directory: sai-source
