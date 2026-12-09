@@ -1,0 +1,98 @@
+name: Build Amanda Horror Adventure Debug APK
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/build-audio-debug.yml"
+      - "tools/replace_music.py"
+      - "audio-005.ogg"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-debug:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install Unity asset tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install UnityPy mutagen
+
+      - name: Download the current release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p inputs output
+          curl -fL --retry 3 --retry-delay 2 \
+            "https://github.com/768ull/Amanda-Horror-Adventure.apk/releases/download/Amanda/ATA.apk" \
+            -o inputs/ATA.apk
+          test -s audio-005.ogg
+          sha256sum inputs/ATA.apk audio-005.ogg
+
+      - name: Replace the Unity music clips
+        run: |
+          python tools/replace_music.py \
+            --apk inputs/ATA.apk \
+            --audio audio-005.ogg \
+            --output output/Amanda-Horror-Adventure-Debug-unsigned.apk
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android build tools
+        run: sdkmanager "build-tools;35.0.0"
+
+      - name: Align and sign APK with a Debug key
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          "$BUILD_TOOLS/zipalign" -f -p 4 \
+            output/Amanda-Horror-Adventure-Debug-unsigned.apk \
+            output/Amanda-Horror-Adventure-Debug-aligned.apk
+          keytool -genkeypair -v \
+            -keystore output/debug.keystore \
+            -storepass android -keypass android \
+            -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks output/debug.keystore \
+            --ks-key-alias androiddebugkey \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --out output/Amanda-Horror-Adventure-Debug.apk \
+            output/Amanda-Horror-Adventure-Debug-aligned.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs output/Amanda-Horror-Adventure-Debug.apk
+          sha256sum output/Amanda-Horror-Adventure-Debug.apk
+          ls -lh output/Amanda-Horror-Adventure-Debug.apk
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Amanda-Horror-Adventure-Debug-APK
+          path: |
+            output/Amanda-Horror-Adventure-Debug.apk
+            output/Amanda-Horror-Adventure-Debug.report.json
+          if-no-files-found: error
+          retention-days: 30
