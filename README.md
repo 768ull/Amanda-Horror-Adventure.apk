@@ -4,7 +4,7 @@
 
 A versão modificada para Android ARM64 fica publicada separadamente dos arquivos originais.
 
-- [Abrir a versão modificada mais recente](https://github.com/768ull/Amanda-Horror-Adventure.apk/releases/latest)
+- [Abrir a versão modificada mais recente](https://github.com/768ull/Amanda-Horror-Adventure.apk/releases/tag/modificada-1.1-audio005-10)
 - [Ver todas as versões modificadas](https://github.com/768ull/Amanda-Horror-Adventure.apk/releases)
 
 ## Instalação no Android
